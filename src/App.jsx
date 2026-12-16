@@ -431,7 +431,7 @@ export default function App() {
       img.src = rawDataUrl;
     });
 
-  // --- Androidネイティブカメラ＆ギャラリー起動（APK環境とWebプレビュー両対応） ---
+ // --- Androidネイティブカメラ＆ギャラリー起動（APK環境とWebプレビュー両対応） ---
   const handleCapturePhoto = async (sourceType = 'CAMERA') => {
     const nativeCamera =
       typeof window !== 'undefined' ? window.Capacitor?.Plugins?.Camera : null;
@@ -442,11 +442,7 @@ export default function App() {
           quality: 85,
           allowEditing: false,
           resultType: 'dataUrl',
-          source: sourceType === 'PHOTOS' ? 'PHOTOS' : 'CAMERA',
-          promptLabelHeader: '商品写真の取得方法',
-          promptLabelPhoto: 'アルバム・ギャラリーから選択',
-          promptLabelPicture: 'カメラで新しく撮影する',
-          promptLabelCancel: 'キャンセル',
+          source: sourceType === 'PHOTOS' ? 'Photos' : 'Camera',
         });
 
         if (photo && photo.dataUrl) {
@@ -459,10 +455,11 @@ export default function App() {
       } catch (err) {
         const msg = String(err?.message || err || '');
         if (msg.toLowerCase().includes('cancel')) return;
+        showToast(`カメラ起動エラー: ${msg}`, 'error');
       }
     }
 
-    // Webブラウザ環境またはプラグイン未導入時は標準file inputへフォールバック
+    // プラグイン未動作時は標準file inputへフォールバック
     if (sourceType === 'CAMERA' && cameraInputRef.current) {
       cameraInputRef.current.click();
     } else if (fileInputRef.current) {
@@ -481,11 +478,7 @@ export default function App() {
           quality: 85,
           allowEditing: false,
           resultType: 'dataUrl',
-          source: 'PROMPT',
-          promptLabelHeader: '本人確認書類の取得',
-          promptLabelPhoto: 'アルバムから選択',
-          promptLabelPicture: 'カメラで身分証を撮影',
-          promptLabelCancel: 'キャンセル',
+          source: 'Camera',
         });
         if (photo && photo.dataUrl) {
           const optimized = await resizeDataUrl(photo.dataUrl, 960, 0.82);
@@ -496,12 +489,12 @@ export default function App() {
       } catch (err) {
         const msg = String(err?.message || err || '');
         if (msg.toLowerCase().includes('cancel')) return true;
+        showToast(`身分証カメラエラー: ${msg}`, 'error');
         return false;
       }
     }
     return false;
   };
-
   const processImageFile = (file) => {
     if (!file || !file.type.startsWith('image/')) {
       showToast('画像ファイル（JPG / PNG / WebP等）を選択してください', 'error');
