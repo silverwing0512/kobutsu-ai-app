@@ -1,15 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { initializeApp } from 'firebase/app';
-import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
-import {
-  getFirestore,
-  collection,
-  doc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  onSnapshot,
-} from 'firebase/firestore';
 import {
   Camera,
   Upload,
@@ -23,7 +12,6 @@ import {
   TrendingUp,
   Download,
   Trash2,
-  Plus,
   Search,
   Image as ImageIcon,
   RefreshCw,
@@ -42,31 +30,19 @@ import {
   CreditCard,
   Eye,
   Edit3,
-  Calendar,
-  Smartphone,
-  Cloud,
-  CloudOff,
-  Share,
-  MoreVertical,
+  Key,
+  HardDrive,
 } from 'lucide-react';
 
-// --- APIキー設定（ランタイムで自動注入されます） ---
-const apiKey = 'AQ.Ab8RN6I9CzhPf6vrr-pOzIvbzhemgyHu-sBPBbOBk0zv8L1hfA';
+// --- デフォルトAPIキー（ここに AIzaSy... から始まるキーを入れるか、アプリ内の「設定」画面から入力できます） ---
+const DEFAULT_API_KEY = '';
 
-// --- クラウド同期（Firebase）初期化 ---
-let auth = null;
-let db = null;
-const appId = typeof __app_id !== 'undefined' ? __app_id : 'kobutsu-ai-default';
-try {
-  if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-    const firebaseConfig = JSON.parse(__firebase_config);
-    const firebaseApp = initializeApp(firebaseConfig);
-    auth = getAuth(firebaseApp);
-    db = getFirestore(firebaseApp);
-  }
-} catch (e) {
-  console.warn('Cloud sync initialization skipped:', e);
-}
+// --- ローカルストレージ保存キー（APK単体でもアプリ終了後にデータが消えないように永続化） ---
+const STORAGE_KEYS = {
+  LEDGER: 'kobutsu_ai_ledger_v1',
+  SETTINGS: 'kobutsu_ai_settings_v1',
+  API_KEY: 'kobutsu_ai_gemini_key_v1',
+};
 
 // --- ジャンル定義 ---
 const GENRES = [
@@ -78,7 +54,7 @@ const GENRES = [
   { id: 'other', label: 'その他・骨董・雑貨', hint: '工具・食器・スポーツ用品・一般雑貨等' },
 ];
 
-// --- 6段階コンディション定義（基準「中古相応」を1.0倍とした相場係数付き） ---
+// --- 6段階コンディション定義 ---
 const DEFAULT_CONDITION_MULTIPLIERS = {
   '新品未使用': 1.35,
   '美品': 1.15,
@@ -139,7 +115,6 @@ const CONDITION_TIERS = [
   },
 ];
 
-// AIからの返答や過去データを6段階のいずれかに正規化するヘルパー
 const normalizeConditionLabel = (rawLabel) => {
   if (!rawLabel) return '中古相応';
   const exact = CONDITION_TIERS.find((t) => t.id === rawLabel);
@@ -152,7 +127,6 @@ const normalizeConditionLabel = (rawLabel) => {
   return '中古相応';
 };
 
-// --- 販売チャネル（手数料プリセット） ---
 const SALES_PLATFORMS = [
   { id: 'mercari', name: 'メルカリ（手数料 10%）', feeRate: 10.0 },
   { id: 'yahoo_premium', name: 'ヤフオク！LYP会員（手数料 8.8%）', feeRate: 8.8 },
@@ -161,7 +135,6 @@ const SALES_PLATFORMS = [
   { id: 'store', name: '店頭・自社EC販売（手数料 3.5%）', feeRate: 3.5 },
 ];
 
-// --- 本人確認書類・確認方法プリセット（古物営業法対応） ---
 const ID_VERIFICATION_METHODS = [
   '運転免許証',
   'マイナンバーカード（表面）',
@@ -171,7 +144,6 @@ const ID_VERIFICATION_METHODS = [
   'その他公的証明書',
 ];
 
-// --- サンプルテスト用SVGデータ生成ヘルパー ---
 const createSampleSvgDataUrl = (bgColor, title, subtitle, accentColor) => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="450" viewBox="0 0 600 450">
     <defs>
@@ -269,50 +241,78 @@ const SAMPLE_CASES = [
 ];
 
 export default function App() {
-  // --- ナビゲーションタブ状態 ---
-  const [activeTab, setActiveTab] = useState('assess'); // 'assess' | 'history' | 'settings'
+  const [activeTab, setActiveTab] = useState('assess');
 
-  // --- クラウド同期・ユーザー認証状態 ---
-  const [user, setUser] = useState(null);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState(db ? 'connecting' : 'local'); // 'connecting' | 'synced' | 'local'
-  const [showMobileAppGuide, setShowMobileAppGuide] = useState(false);
-
-  // --- アプリ全体設定 ---
-  const [settings, setSettings] = useState({
-    defaultMarginRate: 30, // 目標粗利率 (%)
-    platformId: 'mercari',
-    defaultFeeRate: 10.0, // 販売手数料 (%)
-    defaultShippingCost: 1000, // 送料・梱包費 (円)
-    storeName: '古物商サポート店舗',
-    conditionMultipliers: { ...DEFAULT_CONDITION_MULTIPLIERS },
+  // --- APIキー状態（localStorage または DEFAULT_API_KEY から読み込み） ---
+  const [userApiKey, setUserApiKey] = useState(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.API_KEY) || DEFAULT_API_KEY;
+    } catch {
+      return DEFAULT_API_KEY;
+    }
   });
 
-  // --- 査定履歴・古物台帳データ ---
-  const [ledgerItems, setLedgerItems] = useState([]);
+  // --- アプリ全体設定（端末内ストレージ永続化） ---
+  const [settings, setSettings] = useState(() => {
+    const base = {
+      defaultMarginRate: 30,
+      platformId: 'mercari',
+      defaultFeeRate: 10.0,
+      defaultShippingCost: 1000,
+      storeName: '古物商サポート店舗',
+      conditionMultipliers: { ...DEFAULT_CONDITION_MULTIPLIERS },
+    };
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          ...base,
+          ...parsed,
+          conditionMultipliers: {
+            ...DEFAULT_CONDITION_MULTIPLIERS,
+            ...(parsed.conditionMultipliers || {}),
+          },
+        };
+      }
+    } catch {}
+    return base;
+  });
+
+  // --- 査定履歴・古物台帳データ（端末内ストレージ永続化） ---
+  const [ledgerItems, setLedgerItems] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.LEDGER);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // --- 査定画面の入力・解析状態 ---
   const [selectedGenre, setSelectedGenre] = useState('brand');
-  const [preSelectedCondition, setPreSelectedCondition] = useState('AUTO'); // 'AUTO' または 6段階コンディション名
+  const [preSelectedCondition, setPreSelectedCondition] = useState('AUTO');
   const [imagePreview, setImagePreview] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState(null);
+  const [lastApiError, setLastApiError] = useState('');
 
-  // --- 査定結果パネル＆シミュレーター数値 ---
+  // --- シミュレーター数値 ---
   const [activeCondition, setActiveCondition] = useState('中古相応');
-  const [baseStandardPrice, setBaseStandardPrice] = useState(50000); // 「中古相応(1.0x)」基準の想定売価
+  const [baseStandardPrice, setBaseStandardPrice] = useState(50000);
   const [conditionMultipliers, setConditionMultipliers] = useState(() => ({
     ...DEFAULT_CONDITION_MULTIPLIERS,
     ...(settings.conditionMultipliers || {}),
   }));
   const [showMultiplierDrawer, setShowMultiplierDrawer] = useState(false);
-  const [conditionAdjustedInfo, setConditionAdjustedInfo] = useState(null); // 状態変更時の調整バッジ表示用
+  const [conditionAdjustedInfo, setConditionAdjustedInfo] = useState(null);
   const [simSellPrice, setSimSellPrice] = useState(50000);
   const [simMarginRate, setSimMarginRate] = useState(settings.defaultMarginRate);
   const [simFeeRate, setSimFeeRate] = useState(settings.defaultFeeRate);
   const [simShippingCost, setSimShippingCost] = useState(settings.defaultShippingCost);
 
-  // --- 古物台帳用：取引相手（売主）＆本人確認情報（新規査定時の入力用） ---
+  // --- 売主＆本人確認情報 ---
   const [showSellerFormInAssess, setShowSellerFormInAssess] = useState(false);
   const [sellerInfo, setSellerInfo] = useState({
     sellerName: '',
@@ -324,18 +324,16 @@ export default function App() {
     idImage: null,
   });
 
-  // --- 台帳履歴の売主情報編集モーダル＆本人確認書類プレビュー ---
   const [editingLedgerSeller, setEditingLedgerSeller] = useState(null);
   const [previewIdImageModal, setPreviewIdImageModal] = useState(null);
 
-  // --- 履歴検索・フィルター状態 ---
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [conditionFilter, setConditionFilter] = useState('ALL');
 
-  // --- トースト通知 ---
   const [toast, setToast] = useState(null);
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
   const idFileInputRef = useRef(null);
   const modalIdFileInputRef = useRef(null);
 
@@ -343,223 +341,156 @@ export default function App() {
     setToast({ message, type });
     setTimeout(() => {
       setToast(null);
-    }, 3200);
+    }, 3500);
   };
 
-  // --- スマホアプリ化（PWA マニフェスト＆アプリアイコン動的注入） ---
+  // 永続化ヘルパー
   useEffect(() => {
     try {
-      // アプリアイコンSVGをData URL化
-      const iconSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-        <defs>
-          <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#10b981"/>
-            <stop offset="100%" stop-color="#0f766e"/>
-          </linearGradient>
-        </defs>
-        <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-        <rect x="44" y="44" width="424" height="424" rx="84" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="8"/>
-        <text x="256" y="255" font-family="sans-serif" font-size="118" font-weight="900" fill="#ffffff" text-anchor="middle">AI査定</text>
-        <text x="256" y="340" font-family="sans-serif" font-size="44" font-weight="700" fill="#d1fae5" text-anchor="middle">KOBUTSU PRO</text>
-      </svg>`;
-      const iconUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(iconSvg)}`;
-
-      // iOS用 apple-touch-icon & WebAppメタタグ追加
-      let appleIcon = document.querySelector("link[rel='apple-touch-icon']");
-      if (!appleIcon) {
-        appleIcon = document.createElement('link');
-        appleIcon.rel = 'apple-touch-icon';
-        document.head.appendChild(appleIcon);
-      }
-      appleIcon.href = iconUrl;
-
-      const metaConfigs = [
-        { name: 'apple-mobile-web-app-capable', content: 'yes' },
-        { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' },
-        { name: 'apple-mobile-web-app-title', content: 'KOBUTSU AI' },
-        { name: 'mobile-web-app-capable', content: 'yes' },
-        { name: 'theme-color', content: '#0f172a' },
-      ];
-      metaConfigs.forEach(({ name, content }) => {
-        let tag = document.querySelector(`meta[name='${name}']`);
-        if (!tag) {
-          tag = document.createElement('meta');
-          tag.name = name;
-          document.head.appendChild(tag);
-        }
-        tag.content = content;
-      });
-
-      // PWA Web Manifest 動的生成
-      const manifestData = {
-        name: 'KOBUTSU AI 査定 - 古物買取サポート',
-        short_name: 'KOBUTSU AI',
-        start_url: window.location.href,
-        display: 'standalone',
-        background_color: '#0f172a',
-        theme_color: '#0f172a',
-        icons: [
-          {
-            src: iconUrl,
-            sizes: '512x512',
-            type: 'image/svg+xml',
-            purpose: 'any maskable',
-          },
-        ],
-      };
-      const manifestBlob = new Blob([JSON.stringify(manifestData)], {
-        type: 'application/manifest+json',
-      });
-      const manifestUrl = URL.createObjectURL(manifestBlob);
-      let manifestLink = document.querySelector("link[rel='manifest']");
-      if (!manifestLink) {
-        manifestLink = document.createElement('link');
-        manifestLink.rel = 'manifest';
-        document.head.appendChild(manifestLink);
-      }
-      manifestLink.href = manifestUrl;
-    } catch (e) {}
-  }, []);
-
-  // --- クラウド認証初期化（RULE 3遵守：Auth完了後にリスナー起動） ---
-  useEffect(() => {
-    if (!auth) {
-      setCloudSyncStatus('local');
-      return;
+      localStorage.setItem(STORAGE_KEYS.LEDGER, JSON.stringify(ledgerItems));
+    } catch (e) {
+      console.warn('Ledger local save warning:', e);
     }
-    const initAuth = async () => {
-      try {
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
-      } catch (err) {
-        console.warn('Auth error, falling back to in-memory mode:', err);
-        setCloudSyncStatus('local');
-      }
-    };
-    initAuth();
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
-    });
-    return () => unsubscribe();
-  }, []);
+  }, [ledgerItems]);
 
-  // --- クラウド古物台帳＆設定リアルタイム同期（RULE 1 & RULE 2遵守） ---
-  useEffect(() => {
-    if (!db || !user) return;
-
-    // 1. 共有古物台帳コレクション購読（スマホ・PC間で即時反映）
-    const ledgerColRef = collection(db, 'artifacts', appId, 'public', 'data', 'kobutsu_ledger');
-    const unsubLedger = onSnapshot(
-      ledgerColRef,
-      (snapshot) => {
-        const items = [];
-        snapshot.forEach((docSnap) => {
-          items.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        // メモリ上で新しい順にソート（RULE 2）
-        items.sort((a, b) => (b.sortTimestamp || 0) - (a.sortTimestamp || 0));
-        setLedgerItems(items);
-        setCloudSyncStatus('synced');
-      },
-      (err) => {
-        console.warn('Ledger snapshot error:', err);
-        setCloudSyncStatus('local');
-      }
-    );
-
-    // 2. 共有計算設定ドキュメント購読
-    const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'kobutsu_config', 'default');
-    const unsubSettings = onSnapshot(
-      settingsDocRef,
-      (docSnap) => {
-        if (docSnap.exists()) {
-          const data = docSnap.data();
-          setSettings((prev) => ({
-            ...prev,
-            ...data,
-            conditionMultipliers: {
-              ...DEFAULT_CONDITION_MULTIPLIERS,
-              ...(data.conditionMultipliers || {}),
-            },
-          }));
-        }
-      },
-      (err) => {
-        console.warn('Settings snapshot error:', err);
-      }
-    );
-
-    return () => {
-      unsubLedger();
-      unsubSettings();
-    };
-  }, [user]);
-
-  // 設定変更をクラウドへ反映するヘルパー
-  const updateSettingsAndSync = async (updaterFn) => {
+  const updateSettingsAndSave = (updaterFn) => {
     setSettings((prev) => {
-      const nextSettings = typeof updaterFn === 'function' ? updaterFn(prev) : updaterFn;
-      if (db && user) {
-        const settingsDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'kobutsu_config', 'default');
-        setDoc(settingsDocRef, nextSettings, { merge: true }).catch((e) =>
-          console.warn('Settings cloud save failed:', e)
-        );
-      }
-      return nextSettings;
+      const next = typeof updaterFn === 'function' ? updaterFn(prev) : updaterFn;
+      try {
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(next));
+      } catch {}
+      return next;
     });
+  };
+
+  const handleSaveApiKey = (newKey) => {
+    const trimmed = newKey.trim();
+    setUserApiKey(trimmed);
+    try {
+      localStorage.setItem(STORAGE_KEYS.API_KEY, trimmed);
+    } catch {}
   };
 
   // --- 買取上限額・利益計算ロジック ---
   const feeAmount = Math.round(simSellPrice * (simFeeRate / 100));
   const targetProfitAmount = Math.round(simSellPrice * (simMarginRate / 100));
   const rawMaxBuyPrice = simSellPrice - feeAmount - simShippingCost - targetProfitAmount;
-  // 実務上わかりやすいよう100円未満切り捨て（マイナス時は0円）
   const maxBuyPrice = Math.max(0, Math.floor(rawMaxBuyPrice / 100) * 100);
   const actualExpectedProfit = Math.max(0, simSellPrice - feeAmount - simShippingCost - maxBuyPrice);
   const actualMarginPercent =
     simSellPrice > 0 ? ((actualExpectedProfit / simSellPrice) * 100).toFixed(1) : '0.0';
 
-  // --- 画像アップロード＆リサイズ処理（スマホ高画質写真でも高速・軽量化） ---
+  // --- 画像リサイズ処理（DataURL -> 1024px以内JPEG軽量化） ---
+  const resizeDataUrl = (rawDataUrl, maxSize = 1024, quality = 0.85) =>
+    new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        if (width > height) {
+          if (width > maxSize) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          }
+        } else {
+          if (height > maxSize) {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve(rawDataUrl);
+      img.src = rawDataUrl;
+    });
+
+  // --- Androidネイティブカメラ＆ギャラリー起動（APK環境とWebプレビュー両対応） ---
+  const handleCapturePhoto = async (sourceType = 'CAMERA') => {
+    const nativeCamera =
+      typeof window !== 'undefined' ? window.Capacitor?.Plugins?.Camera : null;
+
+    if (nativeCamera && typeof nativeCamera.getPhoto === 'function') {
+      try {
+        const photo = await nativeCamera.getPhoto({
+          quality: 85,
+          allowEditing: false,
+          resultType: 'dataUrl',
+          source: sourceType === 'PHOTOS' ? 'PHOTOS' : 'CAMERA',
+          promptLabelHeader: '商品写真の取得方法',
+          promptLabelPhoto: 'アルバム・ギャラリーから選択',
+          promptLabelPicture: 'カメラで新しく撮影する',
+          promptLabelCancel: 'キャンセル',
+        });
+
+        if (photo && photo.dataUrl) {
+          const optimized = await resizeDataUrl(photo.dataUrl, 1024, 0.85);
+          setImagePreview(optimized);
+          setAnalysisResult(null);
+          setLastApiError('');
+        }
+        return;
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if (msg.toLowerCase().includes('cancel')) return;
+      }
+    }
+
+    // Webブラウザ環境またはプラグイン未導入時は標準file inputへフォールバック
+    if (sourceType === 'CAMERA' && cameraInputRef.current) {
+      cameraInputRef.current.click();
+    } else if (fileInputRef.current) {
+      fileInputRef.current.click();
+    }
+  };
+
+  // --- 身分証専用カメラ起動 ---
+  const handleCaptureIdDocument = async (onSuccess) => {
+    const nativeCamera =
+      typeof window !== 'undefined' ? window.Capacitor?.Plugins?.Camera : null;
+
+    if (nativeCamera && typeof nativeCamera.getPhoto === 'function') {
+      try {
+        const photo = await nativeCamera.getPhoto({
+          quality: 85,
+          allowEditing: false,
+          resultType: 'dataUrl',
+          source: 'PROMPT',
+          promptLabelHeader: '本人確認書類の取得',
+          promptLabelPhoto: 'アルバムから選択',
+          promptLabelPicture: 'カメラで身分証を撮影',
+          promptLabelCancel: 'キャンセル',
+        });
+        if (photo && photo.dataUrl) {
+          const optimized = await resizeDataUrl(photo.dataUrl, 960, 0.82);
+          onSuccess(optimized);
+          showToast('本人確認書類の画像を取り込みました');
+        }
+        return true;
+      } catch (err) {
+        const msg = String(err?.message || err || '');
+        if (msg.toLowerCase().includes('cancel')) return true;
+        return false;
+      }
+    }
+    return false;
+  };
+
   const processImageFile = (file) => {
     if (!file || !file.type.startsWith('image/')) {
       showToast('画像ファイル（JPG / PNG / WebP等）を選択してください', 'error');
       return;
     }
-
     const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_SIZE = 1024;
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > MAX_SIZE) {
-            height = Math.round((height * MAX_SIZE) / width);
-            width = MAX_SIZE;
-          }
-        } else {
-          if (height > MAX_SIZE) {
-            width = Math.round((width * MAX_SIZE) / height);
-            height = MAX_SIZE;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const resizedDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        setImagePreview(resizedDataUrl);
-        setAnalysisResult(null);
-      };
-      img.src = e.target.result;
+    reader.onload = async (e) => {
+      const optimized = await resizeDataUrl(e.target.result, 1024, 0.85);
+      setImagePreview(optimized);
+      setAnalysisResult(null);
+      setLastApiError('');
     };
     reader.readAsDataURL(file);
   };
@@ -567,6 +498,7 @@ export default function App() {
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files[0]) {
       processImageFile(e.target.files[0]);
+      e.target.value = '';
     }
   };
 
@@ -578,43 +510,20 @@ export default function App() {
     }
   };
 
-  // --- 本人確認書類画像の圧縮読み込みヘルパー ---
   const processIdDocumentFile = (file, onSuccess) => {
     if (!file || !file.type.startsWith('image/')) {
       showToast('本人確認書類の画像ファイルを選択してください', 'error');
       return;
     }
     const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_SIZE = 960;
-        let width = img.width;
-        let height = img.height;
-        if (width > height) {
-          if (width > MAX_SIZE) {
-            height = Math.round((height * MAX_SIZE) / width);
-            width = MAX_SIZE;
-          }
-        } else if (height > MAX_SIZE) {
-          width = Math.round((width * MAX_SIZE) / height);
-          height = MAX_SIZE;
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.82);
-        onSuccess(compressedUrl);
-        showToast('本人確認書類の画像を取り込みました');
-      };
-      img.src = e.target.result;
+    reader.onload = async (e) => {
+      const optimized = await resizeDataUrl(e.target.result, 960, 0.82);
+      onSuccess(optimized);
+      showToast('本人確認書類の画像を取り込みました');
     };
     reader.readAsDataURL(file);
   };
 
-  // --- コンディションから「中古相応(1.0x)」基準価格を逆算・再計算するヘルパー ---
   const getMultiplier = (condId, customMap = conditionMultipliers) => {
     if (customMap && typeof customMap[condId] === 'number' && !Number.isNaN(customMap[condId])) {
       return customMap[condId];
@@ -623,7 +532,6 @@ export default function App() {
     return found ? found.multiplier : 1.0;
   };
 
-  // 査定結果・シミュレーターパネルで6段階コンディションを切り替えたときのリアルタイム再計算
   const handleResultConditionChange = (newCondId) => {
     const prevCond = activeCondition;
     setActiveCondition(newCondId);
@@ -642,7 +550,6 @@ export default function App() {
     });
   };
 
-  // シミュレーター内で特定コンディションの掛け率を変更したときのリアルタイム再計算
   const handleMultiplierChange = (condId, nextVal) => {
     const parsedNum = Number(nextVal);
     if (Number.isNaN(parsedNum)) return;
@@ -653,7 +560,6 @@ export default function App() {
     };
     setConditionMultipliers(updatedMap);
 
-    // 現在選択中のコンディションの掛け率が変わった場合は想定売価も即座に連動
     if (condId === activeCondition) {
       const recalculatedSell = Math.max(
         100,
@@ -668,11 +574,11 @@ export default function App() {
     }
   };
 
-  // --- サンプルデータによるテスト査定 ---
   const handleLoadSample = (sampleCase) => {
     setSelectedGenre(sampleCase.genre);
     setImagePreview(sampleCase.imageUrl);
     setAnalysisResult(sampleCase.data);
+    setLastApiError('');
 
     const currentMultipliers = {
       ...DEFAULT_CONDITION_MULTIPLIERS,
@@ -705,12 +611,30 @@ export default function App() {
   // --- Gemini API による画像査定実行 ---
   const handleRunAssessment = async () => {
     if (!imagePreview) {
-      showToast('先に商品の写真をアップロードしてください', 'error');
+      showToast('先に商品の写真を撮影または選択してください', 'error');
+      return;
+    }
+
+    const activeKey = (userApiKey || '').trim();
+    if (!activeKey) {
+      setLastApiError(
+        'Gemini APIキーが未設定です。「利益・設定」タブの一番上で APIキー（AIzaSy...）を保存してください。'
+      );
+      showToast('先に「利益・設定」タブでGemini APIキーを入力してください', 'error');
+      return;
+    }
+
+    if (!activeKey.startsWith('AIza')) {
+      setLastApiError(
+        '入力されているキーの形式が異なります（Google AI Studio で発行した「AIzaSy...」から始まる39文字のAPIキーを入力してください）。'
+      );
+      showToast('APIキーは「AIzaSy...」で始まるキーを設定してください', 'error');
       return;
     }
 
     setIsAnalyzing(true);
     setAnalysisResult(null);
+    setLastApiError('');
 
     try {
       const base64Data = imagePreview.split(',')[1];
@@ -746,7 +670,7 @@ export default function App() {
 }`;
 
       const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(activeKey)}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -773,7 +697,9 @@ export default function App() {
       );
 
       if (!response.ok) {
-        throw new Error(`API Error: ${response.status}`);
+        const errBody = await response.json().catch(() => ({}));
+        const detailMsg = errBody?.error?.message || `HTTP ${response.status}`;
+        throw new Error(detailMsg);
       }
 
       const data = await response.json();
@@ -815,14 +741,16 @@ export default function App() {
       showToast('AI査定が完了しました');
     } catch (error) {
       console.error('Assessment error:', error);
-      showToast('AI査定中にエラーが発生しました。通信環境やAPI設定を確認してください。', 'error');
+      const msg = error?.message || '通信エラー';
+      setLastApiError(`AI査定エラー詳細: ${msg}`);
+      showToast('AI査定に失敗しました。画面のエラー詳細をご確認ください。', 'error');
     } finally {
       setIsAnalyzing(false);
     }
   };
 
-  // --- 古物台帳への保存処理（クラウド同期＆メモリ即時反映） ---
-  const handleSaveToLedger = async () => {
+  // --- 古物台帳への保存処理 ---
+  const handleSaveToLedger = () => {
     if (!analysisResult) return;
 
     const genreLabel = GENRES.find((g) => g.id === selectedGenre)?.label || 'その他';
@@ -848,10 +776,9 @@ export default function App() {
       maxBuyPrice: maxBuyPrice,
       expectedProfit: actualExpectedProfit,
       marginRate: simMarginRate,
-      status: '査定済', // '査定済' | '買取成約' | '見送り'
+      status: '査定済',
       memo: '',
       thumbnail: imagePreview,
-      // 古物台帳 法定記載事項・本人確認データ
       sellerName: sellerInfo.sellerName.trim(),
       sellerAge: sellerInfo.sellerAge.trim(),
       sellerOccupation: sellerInfo.sellerOccupation.trim(),
@@ -861,72 +788,40 @@ export default function App() {
       idImage: sellerInfo.idImage,
     };
 
-    try {
-      if (db && user) {
-        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'kobutsu_ledger', docId);
-        await setDoc(docRef, newEntry);
-        showToast('査定結果と本人確認情報をクラウド古物台帳に同期保存しました');
-      } else {
-        setLedgerItems((prev) => [newEntry, ...prev]);
-        showToast('査定結果と本人確認情報を古物台帳に保存しました');
-      }
-      // 次の取引に備えて売主入力フォームのみリセット
-      setSellerInfo({
-        sellerName: '',
-        sellerAge: '',
-        sellerOccupation: '',
-        sellerAddress: '',
-        idType: '運転免許証',
-        idNumber: '',
-        idImage: null,
-      });
-      setShowSellerFormInAssess(false);
-    } catch (e) {
-      console.error(e);
-      // 万一画像サイズ超過などの場合はサムネイル容量を抑えてフォールバック保存
-      setLedgerItems((prev) => [newEntry, ...prev]);
-      showToast('台帳に保存しました（一部端末内保存）');
-    }
+    setLedgerItems((prev) => [newEntry, ...prev]);
+    showToast('査定結果と本人確認情報を古物台帳に保存しました');
+
+    setSellerInfo({
+      sellerName: '',
+      sellerAge: '',
+      sellerOccupation: '',
+      sellerAddress: '',
+      idType: '運転免許証',
+      idNumber: '',
+      idImage: null,
+    });
+    setShowSellerFormInAssess(false);
   };
 
-  // --- 台帳アイテムの更新・削除（クラウド同期対応） ---
-  const handleUpdateLedgerStatus = async (id, newStatus) => {
+  const handleUpdateLedgerStatus = (id, newStatus) => {
     setLedgerItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status: newStatus } : item))
     );
-    if (db && user) {
-      try {
-        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'kobutsu_ledger', id);
-        await updateDoc(docRef, { status: newStatus });
-      } catch (e) {}
-    }
     showToast(`ステータスを「${newStatus}」に更新しました`);
   };
 
-  const handleUpdateLedgerMemo = async (id, memo) => {
+  const handleUpdateLedgerMemo = (id, memo) => {
     setLedgerItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, memo } : item))
     );
-    if (db && user) {
-      try {
-        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'kobutsu_ledger', id);
-        await updateDoc(docRef, { memo });
-      } catch (e) {}
-    }
   };
 
-  const handleDeleteLedgerItem = async (id) => {
+  const handleDeleteLedgerItem = (id) => {
     setLedgerItems((prev) => prev.filter((item) => item.id !== id));
-    if (db && user) {
-      try {
-        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'kobutsu_ledger', id);
-        await deleteDoc(docRef);
-      } catch (e) {}
-    }
     showToast('履歴を削除しました');
   };
 
-  const handleSaveEditedLedgerSeller = async () => {
+  const handleSaveEditedLedgerSeller = () => {
     if (!editingLedgerSeller) return;
     const updatedFields = {
       sellerName: editingLedgerSeller.sellerName || '',
@@ -943,25 +838,10 @@ export default function App() {
         item.id === editingLedgerSeller.id ? { ...item, ...updatedFields } : item
       )
     );
-    if (db && user) {
-      try {
-        const docRef = doc(
-          db,
-          'artifacts',
-          appId,
-          'public',
-          'data',
-          'kobutsu_ledger',
-          editingLedgerSeller.id
-        );
-        await updateDoc(docRef, updatedFields);
-      } catch (e) {}
-    }
     setEditingLedgerSeller(null);
-    showToast('売主・本人確認情報をクラウド台帳に更新しました');
+    showToast('売主・本人確認情報を台帳に更新しました');
   };
 
-  // --- 古物台帳 CSVエクスポート（Excel文字化け防止 BOM付きUTF-8） ---
   const handleExportCsv = () => {
     if (ledgerItems.length === 0) {
       showToast('エクスポートする査定履歴がありません', 'error');
@@ -1033,7 +913,6 @@ export default function App() {
     showToast('古物台帳CSVをダウンロードしました');
   };
 
-  // --- フィルタリング済み台帳リスト ---
   const filteredLedger = ledgerItems.filter((item) => {
     const q = searchQuery.toLowerCase();
     const matchesSearch =
@@ -1049,7 +928,6 @@ export default function App() {
     return matchesSearch && matchesStatus && matchesCondition;
   });
 
-  // --- サマリー統計 ---
   const contractedItems = ledgerItems.filter((i) => i.status === '買取成約');
   const totalBuyAmount = contractedItems.reduce((sum, i) => sum + (i.maxBuyPrice || 0), 0);
   const totalExpectedProfit = contractedItems.reduce((sum, i) => sum + (i.expectedProfit || 0), 0);
@@ -1071,100 +949,6 @@ export default function App() {
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           )}
           <span>{toast.message}</span>
-        </div>
-      )}
-
-      {/* スマホアプリ化（ホーム画面に追加）インストールガイドモーダル */}
-      {showMobileAppGuide && (
-        <div
-          onClick={() => setShowMobileAppGuide(false)}
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-t-3xl sm:rounded-2xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200"
-          >
-            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-500 text-slate-950 flex items-center justify-center font-bold">
-                  <Smartphone className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold">スマホアプリとして使う（無料・審査不要）</h3>
-                  <p className="text-[11px] text-slate-400">
-                    ホーム画面に追加すると全画面アプリとして起動します
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowMobileAppGuide(false)}
-                className="p-1.5 text-slate-300 hover:text-white rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4 text-xs text-slate-700">
-              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-start gap-2.5">
-                <Cloud className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                <div className="leading-relaxed text-emerald-950">
-                  <strong>スマホ・PC自動同期に対応済み：</strong>
-                  出張買取でスマホから登録した査定結果や身分証画像は、事務所のPC版にもリアルタイムで反映されます。
-                </div>
-              </div>
-
-              {/* iPhone 手順 */}
-              <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 space-y-1.5">
-                <div className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5">
-                  <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px]">
-                    iPhone / iPad
-                  </span>
-                  <span>Safari からの追加手順</span>
-                </div>
-                <ol className="list-decimal list-inside space-y-1 text-slate-600 leading-relaxed pt-1">
-                  <li>
-                    画面下の<strong>「共有ボタン（□に↑）」</strong>をタップ
-                  </li>
-                  <li>
-                    メニューを下にスクロールし<strong>「ホーム画面に追加」</strong>をタップ
-                  </li>
-                  <li>
-                    右上の<strong>「追加」</strong>を押すとアプリアイコンが完成します
-                  </li>
-                </ol>
-              </div>
-
-              {/* Android 手順 */}
-              <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 space-y-1.5">
-                <div className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5">
-                  <span className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px]">
-                    Android
-                  </span>
-                  <span>Chrome からの追加手順</span>
-                </div>
-                <ol className="list-decimal list-inside space-y-1 text-slate-600 leading-relaxed pt-1">
-                  <li>
-                    右上の<strong>「︙（メニュー）」</strong>をタップ
-                  </li>
-                  <li>
-                    <strong>「アプリをインストール」</strong>または<strong>「ホーム画面に追加」</strong>を選択
-                  </li>
-                  <li>
-                    確認画面で<strong>「インストール」</strong>を押すとアプリ化されます
-                  </li>
-                </ol>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowMobileAppGuide(false)}
-                className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-sm"
-              >
-                閉じる
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -1290,7 +1074,7 @@ export default function App() {
                 <label className="block font-bold text-slate-700 mb-1">住所（現住所）</label>
                 <input
                   type="text"
-                  placeholder="例：東京都新宿区西新宿1-1-1 〇〇マンション101"
+                  placeholder="例：北海道苫小牧市表町1-1-1"
                   value={editingLedgerSeller.sellerAddress || ''}
                   onChange={(e) =>
                     setEditingLedgerSeller((prev) => ({ ...prev, sellerAddress: e.target.value }))
@@ -1322,7 +1106,7 @@ export default function App() {
                   </label>
                   <input
                     type="text"
-                    placeholder="例：第123456789012号 / 東京都公安委員会"
+                    placeholder="例：第123456789012号 / 公安委員会"
                     value={editingLedgerSeller.idNumber || ''}
                     onChange={(e) =>
                       setEditingLedgerSeller((prev) => ({ ...prev, idNumber: e.target.value }))
@@ -1332,16 +1116,14 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 本人確認書類の写真撮影・添付 */}
               <div>
                 <label className="block font-bold text-slate-700 mb-1.5">
-                  本人確認書類の写真（撮影・画像保存）
+                  本人確認書類の写真（カメラ撮影・画像保存）
                 </label>
                 <input
                   ref={modalIdFileInputRef}
                   type="file"
                   accept="image/*"
-                  capture="environment"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
                     if (file) {
@@ -1355,7 +1137,12 @@ export default function App() {
                 {!editingLedgerSeller.idImage ? (
                   <button
                     type="button"
-                    onClick={() => modalIdFileInputRef.current?.click()}
+                    onClick={async () => {
+                      const ok = await handleCaptureIdDocument((url) =>
+                        setEditingLedgerSeller((prev) => ({ ...prev, idImage: url }))
+                      );
+                      if (!ok) modalIdFileInputRef.current?.click();
+                    }}
                     className="w-full py-4 px-3 border-2 border-dashed border-slate-300 hover:border-emerald-500 hover:bg-emerald-50/40 rounded-xl flex items-center justify-center gap-2 text-slate-700 font-bold transition-all"
                   >
                     <Camera className="w-4 h-4 text-emerald-600" />
@@ -1371,7 +1158,12 @@ export default function App() {
                     <div className="absolute bottom-2 right-2 flex gap-1.5">
                       <button
                         type="button"
-                        onClick={() => modalIdFileInputRef.current?.click()}
+                        onClick={async () => {
+                          const ok = await handleCaptureIdDocument((url) =>
+                            setEditingLedgerSeller((prev) => ({ ...prev, idImage: url }))
+                          );
+                          if (!ok) modalIdFileInputRef.current?.click();
+                        }}
                         className="px-2.5 py-1.5 rounded-lg bg-slate-900/90 text-white text-[11px] font-bold border border-white/20"
                       >
                         撮り直す
@@ -1412,7 +1204,7 @@ export default function App() {
       )}
 
       {/* ヘッダー */}
-      <header className="bg-slate-900 text-white sticky top-0 z-30 border-b border-slate-800 shadow-sm">
+      <header className="bg-slate-900 text-white sticky top-0 z-30 border-b border-slate-800 shadow-sm pt-safe">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center shadow-inner shrink-0">
@@ -1423,35 +1215,29 @@ export default function App() {
                 <h1 className="font-bold text-base sm:text-lg tracking-tight text-white truncate">
                   KOBUTSU AI 査定
                 </h1>
-                {/* クラウド同期ステータスバッジ */}
-                <span
-                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
-                    cloudSyncStatus === 'synced'
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                      : 'bg-slate-800 text-slate-300 border-slate-700'
-                  }`}
-                >
-                  <Cloud className="w-3 h-3" />
-                  <span>{cloudSyncStatus === 'synced' ? 'クラウド同期中' : 'オンライン準備中'}</span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 bg-emerald-500/20 text-emerald-300 border-emerald-500/30">
+                  <HardDrive className="w-3 h-3" />
+                  <span>端末保存OK</span>
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 hidden sm:block">
-                スマホ・PC双方向同期対応｜型番特定・中古相場・買取上限額を即座に算出
+                型番特定・中古相場・買取上限額を即座に算出
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* スマホアプリ化ボタン */}
-            <button
-              type="button"
-              onClick={() => setShowMobileAppGuide(true)}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 text-xs font-bold transition-all shrink-0"
-            >
-              <Smartphone className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">スマホアプリ化</span>
-              <span className="md:hidden">アプリ化</span>
-            </button>
+            {/* APIキー未設定時のクイック誘導ボタン */}
+            {!userApiKey && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('settings')}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold animate-pulse shrink-0"
+              >
+                <Key className="w-3.5 h-3.5" />
+                <span>APIキー設定</span>
+              </button>
+            )}
 
             {/* PC・タブレット用ナビゲーションタブ */}
             <nav className="hidden sm:flex items-center bg-slate-800/80 p-1 rounded-xl border border-slate-700/70">
@@ -1497,15 +1283,14 @@ export default function App() {
                 }`}
               >
                 <Settings className="w-4 h-4" />
-                <span className="hidden md:inline">利益計算・設定</span>
-                <span className="md:hidden">設定</span>
+                <span>利益計算・設定</span>
               </button>
             </nav>
           </div>
         </div>
       </header>
 
-      {/* スマホアプリ風：画面下部固定ナビゲーションバー（モバイル幅のみ表示） */}
+      {/* スマホアプリ風：画面下部固定ナビゲーションバー */}
       <nav className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-slate-900/95 backdrop-blur-md border-t border-slate-800 px-2 py-1.5 flex items-center justify-around shadow-2xl">
         <button
           type="button"
@@ -1549,13 +1334,13 @@ export default function App() {
       </nav>
 
       {/* メインコンテンツ */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-6">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 pt-5">
         {/* ============================================================
             TAB 1: AI新規査定画面
            ============================================================ */}
         {activeTab === 'assess' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* 左カラム：写真撮影・アップロード＆ジャンル選択 (5カラム) */}
+            {/* 左カラム */}
             <div className="lg:col-span-5 space-y-5">
               {/* ステップ1: ジャンル選択 */}
               <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200/80">
@@ -1597,7 +1382,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* ステップ2: 商品写真アップロード */}
+              {/* ステップ2: 商品写真撮影・アップロード */}
               <div className="bg-white rounded-2xl p-5 shadow-sm border border-slate-200/80">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-xs font-bold uppercase tracking-wider text-emerald-600 flex items-center gap-1.5">
@@ -1612,6 +1397,7 @@ export default function App() {
                       onClick={() => {
                         setImagePreview(null);
                         setAnalysisResult(null);
+                        setLastApiError('');
                       }}
                       className="text-xs text-slate-400 hover:text-rose-600 flex items-center gap-1"
                     >
@@ -1621,41 +1407,56 @@ export default function App() {
                 </div>
 
                 <input
-                  ref={fileInputRef}
+                  ref={cameraInputRef}
                   type="file"
                   accept="image/*"
                   capture="environment"
                   onChange={handleFileChange}
                   className="hidden"
                 />
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
 
                 {!imagePreview ? (
-                  <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setIsDragging(true);
-                    }}
-                    onDragLeave={() => setIsDragging(false)}
-                    onDrop={handleDrop}
-                    onClick={() => fileInputRef.current?.click()}
-                    className={`border-2 border-dashed rounded-2xl p-8 text-center cursor-pointer transition-all ${
-                      isDragging
-                        ? 'border-emerald-500 bg-emerald-50'
-                        : 'border-slate-300 hover:border-emerald-400 hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto mb-3">
-                      <Camera className="w-6 h-6" />
+                  <div className="space-y-2.5">
+                    <div
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDragging(true);
+                      }}
+                      onDragLeave={() => setIsDragging(false)}
+                      onDrop={handleDrop}
+                      onClick={() => handleCapturePhoto('CAMERA')}
+                      className={`border-2 border-dashed rounded-2xl p-7 text-center cursor-pointer transition-all ${
+                        isDragging
+                          ? 'border-emerald-500 bg-emerald-50'
+                          : 'border-emerald-300 bg-emerald-50/30 hover:bg-emerald-50/70'
+                      }`}
+                    >
+                      <div className="w-12 h-12 rounded-2xl bg-emerald-500 text-white flex items-center justify-center mx-auto mb-3 shadow-sm">
+                        <Camera className="w-6 h-6" />
+                      </div>
+                      <p className="text-sm font-extrabold text-slate-900">
+                        カメラを起動して商品を撮影する
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        ※ブランドロゴ・型番タグ・全体の傷が写ると精度が向上します
+                      </p>
                     </div>
-                    <p className="text-sm font-bold text-slate-800">
-                      タップして撮影 / 画像を選択
-                    </p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      またはここに画像をドラッグ＆ドロップ
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-3">
-                      ※ブランドロゴ・型番タグ・全体の傷が写ると精度が向上します
-                    </p>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCapturePhoto('PHOTOS')}
+                      className="w-full py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>スマホ内の画像（アルバム）から選ぶ</span>
+                    </button>
                   </div>
                 ) : (
                   <div className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-200">
@@ -1664,17 +1465,26 @@ export default function App() {
                       alt="査定対象商品"
                       className="w-full h-64 object-contain mx-auto"
                     />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="absolute bottom-3 right-3 bg-slate-900/85 hover:bg-slate-900 text-white text-xs font-medium px-3 py-1.5 rounded-lg backdrop-blur-sm border border-white/15 flex items-center gap-1.5"
-                    >
-                      <Upload className="w-3.5 h-3.5" /> 写真を変更
-                    </button>
+                    <div className="absolute bottom-3 right-3 flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCapturePhoto('CAMERA')}
+                        className="bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg backdrop-blur-sm border border-white/15 flex items-center gap-1.5"
+                      >
+                        <Camera className="w-3.5 h-3.5 text-emerald-400" /> 撮り直す
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCapturePhoto('PHOTOS')}
+                        className="bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-bold px-3 py-1.5 rounded-lg backdrop-blur-sm border border-white/15 flex items-center gap-1.5"
+                      >
+                        <Upload className="w-3.5 h-3.5" /> アルバム
+                      </button>
+                    </div>
                   </div>
                 )}
 
-                {/* コンディション事前指定（任意） */}
+                {/* コンディション事前指定 */}
                 <div className="mt-4 pt-4 border-t border-slate-100">
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
@@ -1719,6 +1529,24 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* APIエラー表示バナー */}
+                {lastApiError && (
+                  <div className="mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-2">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>査定を実行できませんでした</span>
+                    </div>
+                    <p className="leading-relaxed break-all">{lastApiError}</p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('settings')}
+                      className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-bold text-[11px]"
+                    >
+                      設定画面でAPIキーを確認する →
+                    </button>
+                  </div>
+                )}
+
                 {/* AI査定実行ボタン */}
                 <button
                   type="button"
@@ -1744,7 +1572,7 @@ export default function App() {
                 </button>
               </div>
 
-              {/* 初心者向け：サンプル商品で即座にテスト */}
+              {/* サンプルテスト */}
               <div className="bg-slate-100/80 rounded-2xl p-4 border border-slate-200/80">
                 <div className="text-xs font-bold text-slate-700 mb-2 flex items-center gap-1.5">
                   <Info className="w-3.5 h-3.5 text-emerald-600" />
@@ -1770,7 +1598,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* 右カラム：AI査定レポート＆買取上限シミュレーター (7カラム) */}
+            {/* 右カラム：AI査定レポート＆買取上限シミュレーター */}
             <div className="lg:col-span-7 space-y-5">
               {!analysisResult && !isAnalyzing && (
                 <div className="bg-white rounded-2xl p-10 text-center border border-slate-200/80 shadow-sm">
@@ -1778,7 +1606,7 @@ export default function App() {
                     <ImageIcon className="w-7 h-7" />
                   </div>
                   <h2 className="text-base font-bold text-slate-800">
-                    左側のパネルから商品写真を読み込んでください
+                    商品写真を撮影または選択してください
                   </h2>
                   <p className="text-xs text-slate-500 max-w-md mx-auto mt-2 leading-relaxed">
                     AIが写真から「ブランド・型番・状態ランク」を特定し、国内中古相場と目標利益を確保できる「買取上限額」を自動計算します。
@@ -1830,7 +1658,6 @@ export default function App() {
                         </h2>
                       </div>
 
-                      {/* 状態ランクバッジ */}
                       <div className="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
                         <div className="text-right">
                           <div className="text-[10px] text-slate-400 font-bold">選択中状態</div>
@@ -1844,7 +1671,7 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* 6段階コンディション切替バー（ワンタップで状態変更＆相場再計算） */}
+                    {/* 6段階コンディション切替バー */}
                     <div className="bg-slate-50/90 rounded-xl p-3.5 border border-slate-200/80">
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                         <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
@@ -1925,7 +1752,7 @@ export default function App() {
                       </p>
                     </div>
 
-                    {/* 初心者〜中級者向け：現場検品・真贋チェックポイント */}
+                    {/* 現場検品・真贋チェックポイント */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       <div className="bg-amber-50/70 rounded-xl p-3.5 border border-amber-200/80">
                         <h3 className="text-xs font-bold text-amber-900 flex items-center gap-1.5 mb-2">
@@ -1991,7 +1818,6 @@ export default function App() {
                     </div>
 
                     <div className="p-4 sm:p-5 space-y-4 sm:space-y-5">
-                      {/* メイン結果ボックス：推奨買取上限額 ＆ 見込み粗利 */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                         <div className="bg-gradient-to-br from-emerald-600 to-teal-700 rounded-2xl p-4 text-white shadow-md">
                           <div className="flex flex-wrap items-center justify-between gap-1 text-emerald-100 text-xs font-medium mb-1">
@@ -2032,7 +1858,7 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* スマホ最適化：コンディション選択＆状態別掛け率（相場係数）調整パネル */}
+                      {/* コンディション選択＆掛け率調整パネル */}
                       <div className="bg-slate-50 rounded-2xl p-3.5 sm:p-4 border border-slate-200/90 space-y-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
@@ -2052,7 +1878,6 @@ export default function App() {
                           </button>
                         </div>
 
-                        {/* スマホ片手操作しやすい2列×3行（PCは6列）の状態タップボタン */}
                         <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
                           {CONDITION_TIERS.map((tier) => {
                             const isActive = activeCondition === tier.id;
@@ -2081,7 +1906,6 @@ export default function App() {
                           })}
                         </div>
 
-                        {/* 選択中コンディションの掛け率クイック微調整バー（±0.05ボタン＋スライダー＋数値） */}
                         <div className="bg-white rounded-xl p-3 border border-slate-200/80 space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <div className="text-xs font-bold text-slate-700">
@@ -2096,7 +1920,6 @@ export default function App() {
                                     getMultiplier(activeCondition) - 0.05
                                   )
                                 }
-                                aria-label="掛け率を0.05下げる"
                                 className="w-9 h-9 rounded-lg bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-800 font-extrabold text-base flex items-center justify-center border border-slate-300"
                               >
                                 -
@@ -2123,7 +1946,6 @@ export default function App() {
                                     getMultiplier(activeCondition) + 0.05
                                   )
                                 }
-                                aria-label="掛け率を0.05上げる"
                                 className="w-9 h-9 rounded-lg bg-slate-100 hover:bg-slate-200 active:bg-slate-300 text-slate-800 font-extrabold text-base flex items-center justify-center border border-slate-300"
                               >
                                 +
@@ -2131,7 +1953,6 @@ export default function App() {
                             </div>
                           </div>
 
-                          {/* 掛け率スライダー */}
                           <div className="pt-0.5">
                             <input
                               type="range"
@@ -2152,7 +1973,6 @@ export default function App() {
                           </div>
                         </div>
 
-                        {/* 全6段階の掛け率一括比較・編集ドロワー */}
                         {showMultiplierDrawer && (
                           <div className="bg-white rounded-xl p-3 border border-slate-200 space-y-2">
                             <div className="flex items-center justify-between text-[11px] text-slate-500 pb-1 border-b border-slate-100">
@@ -2229,7 +2049,7 @@ export default function App() {
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
                             <label className="text-xs font-bold text-slate-700">
-                              想定販売価格（フリマ・オークション出品予定額）
+                              想定販売価格（出品予定額）
                             </label>
                             <div className="relative w-36">
                               <span className="absolute left-3 top-2 text-xs text-slate-400">
@@ -2270,7 +2090,6 @@ export default function App() {
                           />
                         </div>
 
-                        {/* 目標粗利率・販売手数料・送料の3項目（スマホでは縦1列でタップしやすく配置） */}
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                           <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/80 flex sm:block items-center justify-between">
                             <label className="text-xs sm:text-[11px] font-bold text-slate-600">
@@ -2470,16 +2289,14 @@ export default function App() {
                               />
                             </div>
 
-                            {/* 本人確認書類の撮影・画像添付 */}
                             <div>
                               <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                                本人確認書類の写真（スマホ撮影・画像保存）
+                                本人確認書類の写真（カメラ撮影・画像保存）
                               </label>
                               <input
                                 ref={idFileInputRef}
                                 type="file"
                                 accept="image/*"
-                                capture="environment"
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   if (file) {
@@ -2493,7 +2310,12 @@ export default function App() {
                               {!sellerInfo.idImage ? (
                                 <button
                                   type="button"
-                                  onClick={() => idFileInputRef.current?.click()}
+                                  onClick={async () => {
+                                    const ok = await handleCaptureIdDocument((url) =>
+                                      setSellerInfo((prev) => ({ ...prev, idImage: url }))
+                                    );
+                                    if (!ok) idFileInputRef.current?.click();
+                                  }}
                                   className="w-full py-3 px-3 bg-white border-2 border-dashed border-slate-300 hover:border-emerald-500 rounded-xl flex items-center justify-center gap-2 text-slate-700 font-bold transition-all"
                                 >
                                   <Camera className="w-4 h-4 text-emerald-600" />
@@ -2509,7 +2331,12 @@ export default function App() {
                                   <div className="absolute bottom-2 right-2 flex gap-1.5">
                                     <button
                                       type="button"
-                                      onClick={() => idFileInputRef.current?.click()}
+                                      onClick={async () => {
+                                        const ok = await handleCaptureIdDocument((url) =>
+                                          setSellerInfo((prev) => ({ ...prev, idImage: url }))
+                                        );
+                                        if (!ok) idFileInputRef.current?.click();
+                                      }}
                                       className="px-2.5 py-1 rounded-lg bg-slate-900/90 text-white text-[11px] font-bold border border-white/20"
                                     >
                                       撮り直す
@@ -2552,7 +2379,6 @@ export default function App() {
            ============================================================ */}
         {activeTab === 'history' && (
           <div className="space-y-5">
-            {/* サマリーカード */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm">
                 <div className="text-xs text-slate-500 font-medium">累計査定件数</div>
@@ -2574,7 +2400,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* ツールバー（検索・フィルタ・CSV出力） */}
             <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm flex flex-col gap-3">
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
@@ -2616,7 +2441,6 @@ export default function App() {
                 </button>
               </div>
 
-              {/* コンディション別絞り込みバー */}
               <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
                 <span className="text-[11px] font-bold text-slate-500 mr-1">状態絞り込み:</span>
                 <button
@@ -2647,7 +2471,6 @@ export default function App() {
               </div>
             </div>
 
-            {/* 台帳リスト */}
             {filteredLedger.length === 0 ? (
               <div className="bg-white rounded-2xl p-12 text-center border border-slate-200/80">
                 <p className="text-sm font-bold text-slate-700">該当する査定履歴がありません</p>
@@ -2705,7 +2528,6 @@ export default function App() {
                             型番: <span className="font-mono">{item.modelNumber}</span>
                           </div>
 
-                          {/* 古物台帳：相手方（売主）・住所・本人確認書類ステータス表示バー */}
                           <div className="mt-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
                             <div className="space-y-0.5 min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
@@ -2765,7 +2587,6 @@ export default function App() {
                             </div>
                           </div>
 
-                          {/* 検品・本人確認メモ入力 */}
                           <input
                             type="text"
                             placeholder="メモを入力（例：シリアルNo、付属品完備、取引経緯など...）"
@@ -2776,7 +2597,6 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* 金額・ステータス操作 */}
                       <div className="w-full md:w-auto flex flex-wrap md:flex-nowrap items-center justify-between md:justify-end gap-4 pt-3 md:pt-0 border-t md:border-t-0 border-slate-100">
                         <div className="text-left md:text-right">
                           <div className="text-[10px] text-slate-400">
@@ -2826,10 +2646,54 @@ export default function App() {
         )}
 
         {/* ============================================================
-            TAB 3: 利益計算・設定画面
+            TAB 3: 利益計算・設定画面（Gemini APIキー設定を含む）
            ============================================================ */}
         {activeTab === 'settings' && (
           <div className="max-w-2xl mx-auto space-y-5">
+            {/* 1. Gemini APIキー設定カード */}
+            <div className="bg-white rounded-2xl p-6 border-2 border-emerald-500/40 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Key className="w-5 h-5 text-emerald-600" />
+                  Gemini APIキー設定（AI査定用）
+                </h2>
+                {userApiKey.startsWith('AIza') ? (
+                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                    設定済み
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                    未設定
+                  </span>
+                )}
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Google AI Studio で発行した <strong>「AIzaSy...」から始まる39文字のAPIキー</strong> を貼り付けてください。一度保存するとスマホ端末内に記憶されます。
+              </p>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  placeholder="AIzaSy..."
+                  value={userApiKey}
+                  onChange={(e) => handleSaveApiKey(e.target.value)}
+                  className="flex-1 h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSaveApiKey(userApiKey);
+                    showToast('Gemini APIキーを端末に保存しました');
+                  }}
+                  className="h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shrink-0"
+                >
+                  保存する
+                </button>
+              </div>
+            </div>
+
+            {/* 2. 買取計算のデフォルト設定カード */}
             <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-sm space-y-6">
               <div className="border-b border-slate-100 pb-4">
                 <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
@@ -2842,7 +2706,6 @@ export default function App() {
               </div>
 
               <div className="space-y-5">
-                {/* 目標粗利率 */}
                 <div>
                   <label className="block text-sm font-bold text-slate-800 mb-1 flex items-center gap-2">
                     <Percent className="w-4 h-4 text-emerald-600" />
@@ -2860,7 +2723,7 @@ export default function App() {
                       value={settings.defaultMarginRate}
                       onChange={(e) => {
                         const val = Number(e.target.value);
-                        updateSettingsAndSync((prev) => ({ ...prev, defaultMarginRate: val }));
+                        updateSettingsAndSave((prev) => ({ ...prev, defaultMarginRate: val }));
                         setSimMarginRate(val);
                       }}
                       className="flex-1 accent-emerald-600"
@@ -2871,7 +2734,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 主な販路・販売手数料 */}
                 <div>
                   <label className="block text-sm font-bold text-slate-800 mb-1">
                     主な販売チャネル（販売手数料プリセット）
@@ -2884,7 +2746,7 @@ export default function App() {
                           key={pf.id}
                           type="button"
                           onClick={() => {
-                            updateSettingsAndSync((prev) => ({
+                            updateSettingsAndSave((prev) => ({
                               ...prev,
                               platformId: pf.id,
                               defaultFeeRate: pf.feeRate,
@@ -2905,16 +2767,12 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* デフォルト送料・梱包資材費 */}
                 <div className="pb-6 border-b border-slate-100">
                   <label className="block text-sm font-bold text-slate-800 mb-1 flex items-center gap-2">
                     <Truck className="w-4 h-4 text-amber-600" />
                     デフォルト送料・梱包資材費（円）
                   </label>
-                  <p className="text-xs text-slate-500 mb-3">
-                    1商品あたりの平均的な送料＋ダンボール・緩衝材コストを設定します（宅急便80サイズ目安：850円〜1,000円）。
-                  </p>
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3 mt-2">
                     <div className="relative flex-1 min-w-[160px] max-w-xs">
                       <span className="absolute left-3 top-2.5 text-sm text-slate-400">¥</span>
                       <input
@@ -2924,7 +2782,7 @@ export default function App() {
                         value={settings.defaultShippingCost}
                         onChange={(e) => {
                           const val = Math.max(0, Number(e.target.value));
-                          updateSettingsAndSync((prev) => ({ ...prev, defaultShippingCost: val }));
+                          updateSettingsAndSave((prev) => ({ ...prev, defaultShippingCost: val }));
                           setSimShippingCost(val);
                         }}
                         className="w-full pl-8 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900 text-sm focus:outline-none focus:border-emerald-500"
@@ -2936,7 +2794,7 @@ export default function App() {
                           key={presetCost}
                           type="button"
                           onClick={() => {
-                            updateSettingsAndSync((prev) => ({
+                            updateSettingsAndSave((prev) => ({
                               ...prev,
                               defaultShippingCost: presetCost,
                             }));
@@ -2951,7 +2809,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* コンディション別 標準掛け率（相場係数）のカスタマイズ */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-sm font-bold text-slate-800 flex items-center gap-2">
@@ -2961,7 +2818,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        updateSettingsAndSync((prev) => ({
+                        updateSettingsAndSave((prev) => ({
                           ...prev,
                           conditionMultipliers: { ...DEFAULT_CONDITION_MULTIPLIERS },
                         }));
@@ -2973,10 +2830,7 @@ export default function App() {
                       標準値に戻す
                     </button>
                   </div>
-                  <p className="text-xs text-slate-500 mb-3">
-                    「中古相応（×1.00）」を基準にした状態ごとの掛け率を設定します。ジャンル特性（カメラはジャンクが高め、アパレルは傷ありで大きく下がる等）に合わせて調整できます。
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-2">
                     {CONDITION_TIERS.map((tier) => {
                       const currentVal =
                         settings.conditionMultipliers?.[tier.id] ?? tier.multiplier;
@@ -3003,7 +2857,7 @@ export default function App() {
                                   0.05,
                                   Math.round((currentVal - 0.05) * 100) / 100
                                 );
-                                updateSettingsAndSync((prev) => ({
+                                updateSettingsAndSave((prev) => ({
                                   ...prev,
                                   conditionMultipliers: {
                                     ...(prev.conditionMultipliers || DEFAULT_CONDITION_MULTIPLIERS),
@@ -3026,7 +2880,7 @@ export default function App() {
                                   3.0,
                                   Math.round((currentVal + 0.05) * 100) / 100
                                 );
-                                updateSettingsAndSync((prev) => ({
+                                updateSettingsAndSave((prev) => ({
                                   ...prev,
                                   conditionMultipliers: {
                                     ...(prev.conditionMultipliers || DEFAULT_CONDITION_MULTIPLIERS),
@@ -3049,7 +2903,7 @@ export default function App() {
 
               <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
                 <span className="text-xs text-emerald-700 font-medium flex items-center gap-1">
-                  <CheckCircle2 className="w-4 h-4" /> 設定はクラウドへ自動同期されます
+                  <CheckCircle2 className="w-4 h-4" /> 設定は端末に自動保存されます
                 </span>
                 <button
                   type="button"
