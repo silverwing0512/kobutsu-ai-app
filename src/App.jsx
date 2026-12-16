@@ -618,17 +618,9 @@ export default function App() {
     const activeKey = (userApiKey || '').trim();
     if (!activeKey) {
       setLastApiError(
-        'Gemini APIキーが未設定です。「利益・設定」タブの一番上で APIキー（AIzaSy...）を保存してください。'
+        'Gemini APIキーが未設定です。「利益・設定」タブの一番上で APIキーを保存してください。'
       );
       showToast('先に「利益・設定」タブでGemini APIキーを入力してください', 'error');
-      return;
-    }
-
-    if (!activeKey.startsWith('AIza')) {
-      setLastApiError(
-        '入力されているキーの形式が異なります（Google AI Studio で発行した「AIzaSy...」から始まる39文字のAPIキーを入力してください）。'
-      );
-      showToast('APIキーは「AIzaSy...」で始まるキーを設定してください', 'error');
       return;
     }
 
@@ -2657,7 +2649,7 @@ export default function App() {
                   <Key className="w-5 h-5 text-emerald-600" />
                   Gemini APIキー設定（AI査定用）
                 </h2>
-                {userApiKey.startsWith('AIza') ? (
+                {userApiKey.trim().length > 10 ? (
                   <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                     設定済み
                   </span>
@@ -2669,13 +2661,13 @@ export default function App() {
               </div>
 
               <p className="text-xs text-slate-600 leading-relaxed">
-                Google AI Studio で発行した <strong>「AIzaSy...」から始まる39文字のAPIキー</strong> を貼り付けてください。一度保存するとスマホ端末内に記憶されます。
+                Google AI Studio で発行した <strong>Gemini APIキー（AQ. または AIza... で始まるキー）</strong> を貼り付けてください。一度保存するとスマホ端末内に記憶されます。
               </p>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
-                  placeholder="AIzaSy..."
+                  placeholder="AQ.Ab8... または AIzaSy..."
                   value={userApiKey}
                   onChange={(e) => handleSaveApiKey(e.target.value)}
                   className="flex-1 h-11 px-3.5 bg-slate-50 border border-slate-300 rounded-xl font-mono text-xs text-slate-900 focus:outline-none focus:border-emerald-500"
