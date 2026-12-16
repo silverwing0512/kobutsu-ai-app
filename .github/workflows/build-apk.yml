@@ -29,11 +29,45 @@ jobs:
           npm install
           npm run build
 
-      - name: 5. Capacitor で Android プロジェクト生成＆カメラ権限付与
+      - name: 5. Capacitor で Android プロジェクト生成＆カメラ設定
         run: |
           npx cap init "KOBUTSU AI 査定" "jp.kobutsu.ai.app" --web-dir dist
           npx cap add android
-          sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' android/app/src/main/AndroidManifest.xml
+          npx cap sync android
+          mkdir -p android/app/src/main/res/xml
+          cat << 'EOF' > android/app/src/main/res/xml/file_paths.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <external-path name="my_images" path="." />
+              <cache-path name="my_cache_images" path="." />
+          </paths>
+          EOF
+          python3 -c '
+          path = "android/app/src/main/AndroidManifest.xml"
+          with open(path, "r") as f:
+              text = f.read()
+          perms = """    <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+          """
+          provider = """        <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+          """
+          text = text.replace("<application", perms + "<application", 1)
+          text = text.replace("</application>", provider + "    </application>", 1)
+          with open(path, "w") as f:
+              f.write(text)
+          '
 
       - name: 6. クラウド上で APK をビルド
         run: |
