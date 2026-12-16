@@ -1,0 +1,48 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. コードを取得
+        uses: actions/checkout@v4
+
+      - name: 2. Node.js セットアップ
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 3. Java (JDK 17) セットアップ
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: 4. ライブラリ導入＆Webビルド
+        run: |
+          npm install
+          npm run build
+
+      - name: 5. Capacitor で Android プロジェクト生成＆カメラ権限付与
+        run: |
+          npx cap init "KOBUTSU AI 査定" "jp.kobutsu.ai.app" --web-dir dist
+          npx cap add android
+          sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <uses-permission android:name="android.permission.INTERNET" \/>\n    <application/' android/app/src/main/AndroidManifest.xml
+
+      - name: 6. クラウド上で APK をビルド
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: 7. 完成した APK をダウンロード可能にする
+        uses: actions/upload-artifact@v4
+        with:
+          name: kobutsu-ai-app-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
