@@ -51,7 +51,7 @@ import {
 } from 'lucide-react';
 
 // --- APIキー設定（ランタイムで自動注入されます） ---
-const apiKey = '';
+const apiKey = 'AQ.Ab8RN6I9CzhPf6vrr-pOzIvbzhemgyHu-sBPBbOBk0zv8L1hfA';
 
 // --- クラウド同期（Firebase）初期化 ---
 let auth = null;
